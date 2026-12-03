@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: wisdom-quiz-buzzer
+    runtime: python
+    plan: free
+    buildCommand: ./build.sh
+    startCommand: gunicorn --chdir backend --worker-class gthread --workers 1 --threads 50 --timeout 120 --bind 0.0.0.0:$PORT wsgi:app
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: QUIZ_SECRET_KEY
+        generateValue: true

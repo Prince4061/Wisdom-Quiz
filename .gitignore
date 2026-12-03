@@ -1,0 +1,21 @@
+# Python / venv / test caches
+.venv/
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# SQLite runtime database (created automatically on startup)
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+
+# Node / Vite build outputs
+frontend/node_modules/
+frontend/dist/
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
