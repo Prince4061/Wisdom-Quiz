@@ -315,10 +315,23 @@ export default function PlayPage() {
 
       {q ? (
         <div className="play-question-box">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <span className="badge badge-blue">{q.category}</span>
-            <span className="badge">{q.is_oral ? "Oral Question" : "MCQ"}</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              {q.image_url && <span className="badge badge-blue">Image</span>}
+              {q.audio_url && <span className="badge badge-gold">Listen to Speaker</span>}
+              <span className="badge">{q.is_oral ? "Oral Question" : "MCQ"}</span>
+            </div>
           </div>
+          {q.image_url && (
+            <div style={{ marginTop: 10, textAlign: "center" }}>
+              <img
+                src={q.image_url}
+                alt="Question visual clue"
+                style={{ maxWidth: "100%", maxHeight: 190, borderRadius: 10, objectFit: "contain", background: "#020617" }}
+              />
+            </div>
+          )}
           <div className="play-question-text">{q.question}</div>
           {!q.is_oral && (
             <div className="play-options-mini">

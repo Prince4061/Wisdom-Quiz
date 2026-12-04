@@ -132,6 +132,8 @@ def init_db(db_path: str | None = None, seed_defaults: bool = True) -> None:
                 option_d TEXT NOT NULL DEFAULT '',
                 answer TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT 'General',
+                image_url TEXT NOT NULL DEFAULT '',
+                audio_url TEXT NOT NULL DEFAULT '',
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'pending'
             );
@@ -162,6 +164,15 @@ def init_db(db_path: str | None = None, seed_defaults: bool = True) -> None:
             );
             """
         )
+
+        # Safe migration for existing databases adding media columns
+        existing_q_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(questions)").fetchall()
+        }
+        if "image_url" not in existing_q_cols:
+            conn.execute("ALTER TABLE questions ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
+        if "audio_url" not in existing_q_cols:
+            conn.execute("ALTER TABLE questions ADD COLUMN audio_url TEXT NOT NULL DEFAULT ''")
 
         # Ensure default settings exist
         for k, v in DEFAULT_SETTINGS.items():
@@ -442,38 +453,7 @@ def delete_team(team_id: int, db_path: str | None = None) -> bool:
         return cur.rowcount > 0
 
 
-def list_questions(include_answer: bool = True, db_path: str | None = None) -> list[dict]:
-    with get_conn(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM questions ORDER BY sort_order ASC, id ASC"
-        ).fetchall()
-    out = []
-    for r in rows:
-        item = {
-            "id": r["id"],
-            "question": r["question"],
-            "option_a": r["option_a"],
-            "option_b": r["option_b"],
-            "option_c": r["option_c"],
-            "option_d": r["option_d"],
-            "category": r["category"],
-            "sort_order": r["sort_order"],
-            "status": r["status"],
-            "is_oral": not any(
-                [r["option_a"].strip(), r["option_b"].strip(), r["option_c"].strip(), r["option_d"].strip()]
-            ),
-        }
-        if include_answer:
-            item["answer"] = r["answer"]
-        out.append(item)
-    return out
-
-
-def get_question(question_id: int, include_answer: bool = True, db_path: str | None = None) -> dict | None:
-    with get_conn(db_path) as conn:
-        r = conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
-    if not r:
-        return None
+def _serialize_question(r, include_answer: bool = True) -> dict:
     item = {
         "id": r["id"],
         "question": r["question"],
@@ -482,6 +462,8 @@ def get_question(question_id: int, include_answer: bool = True, db_path: str | N
         "option_c": r["option_c"],
         "option_d": r["option_d"],
         "category": r["category"],
+        "image_url": r["image_url"] if "image_url" in r.keys() else "",
+        "audio_url": r["audio_url"] if "audio_url" in r.keys() else "",
         "sort_order": r["sort_order"],
         "status": r["status"],
         "is_oral": not any(
@@ -493,6 +475,22 @@ def get_question(question_id: int, include_answer: bool = True, db_path: str | N
     return item
 
 
+def list_questions(include_answer: bool = True, db_path: str | None = None) -> list[dict]:
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM questions ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+    return [_serialize_question(r, include_answer=include_answer) for r in rows]
+
+
+def get_question(question_id: int, include_answer: bool = True, db_path: str | None = None) -> dict | None:
+    with get_conn(db_path) as conn:
+        r = conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
+    if not r:
+        return None
+    return _serialize_question(r, include_answer=include_answer)
+
+
 def create_question(data: dict, db_path: str | None = None) -> dict:
     with get_conn(db_path) as conn:
         max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM questions").fetchone()[0]
@@ -500,8 +498,8 @@ def create_question(data: dict, db_path: str | None = None) -> dict:
             """
             INSERT INTO questions (
                 question, option_a, option_b, option_c, option_d,
-                answer, category, sort_order, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                answer, category, image_url, audio_url, sort_order, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
             """,
             (
                 str(data.get("question", "")).strip(),
@@ -511,6 +509,8 @@ def create_question(data: dict, db_path: str | None = None) -> dict:
                 str(data.get("option_d", "")).strip(),
                 str(data.get("answer", "")).strip(),
                 str(data.get("category", "General")).strip() or "General",
+                str(data.get("image_url", "")).strip(),
+                str(data.get("audio_url", "")).strip(),
                 int(data.get("sort_order", max_order + 1)),
             ),
         )
@@ -532,8 +532,8 @@ def bulk_insert_questions(rows: list[dict], replace_existing: bool = False, db_p
                 """
                 INSERT INTO questions (
                     question, option_a, option_b, option_c, option_d,
-                    answer, category, sort_order, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                    answer, category, image_url, audio_url, sort_order, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
                 """,
                 (
                     item["question"],
@@ -543,6 +543,8 @@ def bulk_insert_questions(rows: list[dict], replace_existing: bool = False, db_p
                     item.get("option_d", ""),
                     item["answer"],
                     item.get("category", "General") or "General",
+                    str(item.get("image_url", "")).strip(),
+                    str(item.get("audio_url", "")).strip(),
                     max_order + idx,
                 ),
             )
@@ -553,7 +555,7 @@ def bulk_insert_questions(rows: list[dict], replace_existing: bool = False, db_p
 def update_question(question_id: int, data: dict, db_path: str | None = None) -> dict | None:
     fields = []
     values = []
-    for col in ("question", "option_a", "option_b", "option_c", "option_d", "answer", "category", "sort_order", "status"):
+    for col in ("question", "option_a", "option_b", "option_c", "option_d", "answer", "category", "image_url", "audio_url", "sort_order", "status"):
         if col in data:
             val = int(data[col]) if col == "sort_order" else str(data[col]).strip()
             fields.append(f"{col} = ?")

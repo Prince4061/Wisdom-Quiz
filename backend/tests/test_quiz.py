@@ -248,3 +248,92 @@ def test_socketio_realtime_buzz_flow(tmp_path):
     assert next_res.status_code == 200
     assert next_res.get_json()["state"]["scoreboard_visible"] is False
 
+
+def test_image_and_audio_question_upload_and_tv_control(tmp_path):
+    from app import UPLOAD_DIR
+
+    db_file = str(tmp_path / "media_quiz.db")
+    app, socketio, engine = create_app(db_path=db_file, start_timer_thread=False)
+    http_client = app.test_client()
+    admin_tok = admin_login(http_client)
+    hdrs = {"X-Admin-Token": admin_tok}
+
+    created_files = []
+    try:
+        # Upload PNG image
+        img_res = http_client.post(
+            "/api/admin/upload-media",
+            headers=hdrs,
+            data={"file": (io.BytesIO(b"\x89PNG\r\n\x1a\nfakepng"), "clue.png")},
+            content_type="multipart/form-data",
+        )
+        assert img_res.status_code == 200
+        img_url = img_res.get_json()["url"]
+        assert img_res.get_json()["media_type"] == "image"
+        created_files.append(os.path.join(UPLOAD_DIR, os.path.basename(img_url)))
+
+        # Upload MP3 audio
+        aud_res = http_client.post(
+            "/api/admin/upload-media",
+            headers=hdrs,
+            data={"file": (io.BytesIO(b"ID3fakemp3data"), "singer.mp3")},
+            content_type="multipart/form-data",
+        )
+        assert aud_res.status_code == 200
+        aud_url = aud_res.get_json()["url"]
+        assert aud_res.get_json()["media_type"] == "audio"
+        created_files.append(os.path.join(UPLOAD_DIR, os.path.basename(aud_url)))
+
+        # Verify uploaded files are served cleanly
+        assert http_client.get(img_url).status_code == 200
+        assert http_client.get(aud_url).status_code == 200
+
+        # Create media question
+        q_res = http_client.post(
+            "/api/admin/questions",
+            headers=hdrs,
+            json={
+                "question": "Guess the Singer & Movie from the audio & picture!",
+                "answer": "Arijit Singh",
+                "category": "Music",
+                "image_url": img_url,
+                "audio_url": aud_url,
+            },
+        )
+        assert q_res.status_code == 200
+        created_q = q_res.get_json()["state"]["questions"][-1]
+
+        # Join display socket & show media question
+        sio_display = socketio.test_client(app, flask_test_client=http_client)
+        sio_display.emit("join_role", {"role": "display"})
+        sio_display.get_received()
+
+        http_client.post(
+            "/api/admin/control/show_question",
+            headers=hdrs,
+            json={"question_id": created_q["id"]},
+        )
+        sio_display.get_received()
+
+        # Play audio on TV from admin
+        ctl_res = http_client.post(
+            "/api/admin/control/audio",
+            headers=hdrs,
+            json={"audio_action": "play"},
+        )
+        assert ctl_res.status_code == 200
+        disp_msgs = sio_display.get_received()
+        audio_evts = [m for m in disp_msgs if m["name"] == "audio_control"]
+        assert audio_evts and audio_evts[0]["args"][0]["action"] == "play"
+        assert audio_evts[0]["args"][0]["audio_url"] == aud_url
+
+        # Play bootstrap has media URLs but NEVER answer
+        play_q = http_client.get("/api/play/bootstrap").get_json()["current_question"]
+        assert play_q["image_url"] == img_url
+        assert play_q["audio_url"] == aud_url
+        assert "answer" not in play_q
+    finally:
+        for fpath in created_files:
+            if os.path.exists(fpath):
+                os.remove(fpath)
+

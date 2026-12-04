@@ -5,10 +5,12 @@ backend/.venv/
 *.py[cod]
 .pytest_cache/
 
-# SQLite runtime database (created automatically on startup)
+# SQLite runtime database & uploaded media (created automatically on startup)
 backend/*.db
 backend/*.db-shm
 backend/*.db-wal
+backend/uploads/*
+!backend/uploads/.gitkeep
 
 # Node / Vite build outputs
 frontend/node_modules/

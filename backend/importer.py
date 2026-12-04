@@ -99,6 +99,8 @@ def parse_and_validate_questions(filename: str, content: bytes) -> dict:
         opt_d = get_col("option_d")
         answer = get_col("answer")
         category = get_col("category") or "General"
+        image_url = get_col("image_url")
+        audio_url = get_col("audio_url")
 
         options = [opt_a, opt_b, opt_c, opt_d]
         filled_options = [o for o in options if o]
@@ -129,6 +131,8 @@ def parse_and_validate_questions(filename: str, content: bytes) -> dict:
             "option_d": opt_d,
             "answer": answer,
             "category": category,
+            "image_url": image_url,
+            "audio_url": audio_url,
         }
 
         is_valid = len(row_errors) == 0

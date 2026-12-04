@@ -21,6 +21,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
 FRONTEND_DIST = os.path.join(PROJECT_ROOT, "frontend", "dist")
 TEMPLATES_DIR = os.path.join(PROJECT_ROOT, "templates")
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".webm"}
 
 
 def get_lan_ips() -> list[str]:
@@ -52,6 +56,7 @@ def get_lan_ips() -> list[str]:
 
 def create_app(db_path: str | None = None, start_timer_thread: bool = True) -> tuple[Flask, SocketIO, QuizEngine]:
     resolved_db = db_path or db.get_db_path()
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     db.init_db(resolved_db, seed_defaults=True)
 
     app = Flask(__name__, static_folder=None)
@@ -297,6 +302,27 @@ def create_app(db_path: str | None = None, start_timer_thread: bool = True) -> t
         elif action == "toggle_scoreboard":
             vis = body.get("visible")
             ok, msg = engine.toggle_scoreboard(vis if vis is not None else None)
+        elif action == "audio":
+            audio_action = str(body.get("audio_action", "play")).strip().lower()
+            if audio_action not in ("play", "pause", "replay"):
+                return jsonify({"ok": False, "error": "Invalid audio action."}), 400
+            q = (
+                db.get_question(engine.current_question_id, include_answer=False, db_path=resolved_db)
+                if engine.current_question_id
+                else None
+            )
+            if not q or not q.get("audio_url"):
+                return jsonify({"ok": False, "error": "Current question has no audio clip."}), 400
+            socketio.emit(
+                "audio_control",
+                {
+                    "action": audio_action,
+                    "question_id": q["id"],
+                    "audio_url": q["audio_url"],
+                },
+                to="room_display",
+            )
+            return jsonify({"ok": True, "message": f"TV audio: {audio_action}", "state": engine.get_state("admin")})
         elif action == "undo":
             ok, msg = engine.undo_last()
         elif action == "manual_score":
@@ -442,6 +468,40 @@ def create_app(db_path: str | None = None, start_timer_thread: bool = True) -> t
             path = os.path.join(TEMPLATES_DIR, "questions_template.xlsx")
             return send_file(path, as_attachment=True, download_name="questions_template.xlsx")
         return jsonify({"ok": False, "error": "Unknown template format."}), 404
+
+    # ---------------- Media Upload & Serving (Images & Audio) ----------------
+
+    @app.post("/api/admin/upload-media")
+    @require_admin
+    def api_admin_upload_media():
+        if "file" not in request.files:
+            return jsonify({"ok": False, "error": "No media file uploaded."}), 400
+        f = request.files["file"]
+        if not f.filename:
+            return jsonify({"ok": False, "error": "Empty filename."}), 400
+        _, ext = os.path.splitext(f.filename)
+        ext = ext.lower()
+        if ext in IMAGE_EXTENSIONS:
+            media_type = "image"
+        elif ext in AUDIO_EXTENSIONS:
+            media_type = "audio"
+        else:
+            return jsonify(
+                {
+                    "ok": False,
+                    "error": "Unsupported file type. Use PNG/JPG/WEBP/GIF/SVG for images or MP3/WAV/OGG/M4A for audio.",
+                }
+            ), 400
+
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        filename = f"{media_type}_{uuid.uuid4().hex}{ext}"
+        dest = os.path.join(UPLOAD_DIR, filename)
+        f.save(dest)
+        return jsonify({"ok": True, "url": f"/api/media/{filename}", "media_type": media_type})
+
+    @app.get("/api/media/<path:filename>")
+    def api_serve_media(filename: str):
+        return send_from_directory(UPLOAD_DIR, filename)
 
     # ---------------- SocketIO Real-Time Events ----------------
 

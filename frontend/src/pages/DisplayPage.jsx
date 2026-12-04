@@ -5,9 +5,13 @@ import {
   BellRing,
   CheckCircle2,
   Clock,
+  Image as ImageIcon,
   Maximize2,
   Mic,
   Music,
+  Pause,
+  Play,
+  RotateCcw,
   Trophy,
   Volume2,
   VolumeX,
@@ -22,6 +26,8 @@ export default function DisplayPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [playUrl, setPlayUrl] = useState("");
+  const [clipPlaying, setClipPlaying] = useState(false);
+  const audioRef = useRef(null);
   const prevEventRef = useRef("");
   const prevRevealRef = useRef(false);
   const prevSecRef = useRef(null);
@@ -104,8 +110,41 @@ export default function DisplayPage() {
         soundFX.playCorrect();
       }
     });
+    socket.on("audio_control", (payload) => {
+      const el = audioRef.current;
+      if (!el || !payload?.action) return;
+      soundFX.unlock();
+      if (payload.action === "play") {
+        soundFX.stopMusic();
+        el.play().catch(() => {});
+      } else if (payload.action === "pause") {
+        el.pause();
+      } else if (payload.action === "replay") {
+        soundFX.stopMusic();
+        el.currentTime = 0;
+        el.play().catch(() => {});
+      }
+    });
+
     return () => socket.disconnect();
   }, []);
+
+  // Reset audio clip when question changes
+  useEffect(() => {
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.currentTime = 0;
+    }
+    setClipPlaying(false);
+  }, [state?.current_question?.id]);
+
+  // Pause question audio clip automatically when a team buzzes
+  useEffect(() => {
+    if (state?.phase === "BUZZED" && audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+    }
+  }, [state?.phase]);
 
   // Last 3 seconds tick
   useEffect(() => {
@@ -339,6 +378,16 @@ export default function DisplayPage() {
                         <Mic size={14} /> Oral Question
                       </span>
                     )}
+                    {q.image_url && (
+                      <span className="badge badge-blue" style={{ fontSize: "0.92rem", padding: "6px 14px" }}>
+                        <ImageIcon size={14} /> Visual Clue
+                      </span>
+                    )}
+                    {q.audio_url && (
+                      <span className="badge badge-green" style={{ fontSize: "0.92rem", padding: "6px 14px" }}>
+                        <Music size={14} /> Audio Clue
+                      </span>
+                    )}
                   </div>
                   {timer?.kind && (
                     <div
@@ -369,8 +418,85 @@ export default function DisplayPage() {
                   </div>
                 )}
 
-                {/* KBC Neon Hexagonal Question + 2x2 Options Stage */}
+                {/* KBC Neon Hexagonal Question + Media Clues + 2x2 Options Stage */}
                 <div className="kbc-stage-center">
+                  {(q.image_url || q.audio_url) && (
+                    <div className="kbc-media-row">
+                      {q.image_url && (
+                        <div className="kbc-media-frame">
+                          <img src={q.image_url} alt="Question visual clue" />
+                        </div>
+                      )}
+
+                      {q.audio_url && (
+                        <div className="kbc-audio-bar">
+                          <audio
+                            ref={audioRef}
+                            src={q.audio_url}
+                            onPlay={() => {
+                              setClipPlaying(true);
+                              soundFX.stopMusic();
+                            }}
+                            onPause={() => {
+                              setClipPlaying(false);
+                              if (musicOn && audioUnlocked) {
+                                soundFX.startMusic();
+                              }
+                            }}
+                            onEnded={() => {
+                              setClipPlaying(false);
+                              if (musicOn && audioUnlocked) {
+                                soundFX.startMusic();
+                              }
+                            }}
+                          />
+                          <div className={`audio-eq ${clipPlaying ? "playing" : ""}`}>
+                            <span />
+                            <span />
+                            <span />
+                            <span />
+                          </div>
+                          <div style={{ fontWeight: 700, fontSize: "1rem", color: "#e2e8f0" }}>
+                            {clipPlaying ? "Playing Audio Clue..." : "Audio Clue Ready"}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => {
+                              const el = audioRef.current;
+                              if (!el) return;
+                              soundFX.unlock();
+                              setAudioUnlocked(true);
+                              if (el.paused) {
+                                el.play().catch(() => {});
+                              } else {
+                                el.pause();
+                              }
+                            }}
+                          >
+                            {clipPlaying ? <Pause size={15} /> : <Play size={15} />}
+                            {clipPlaying ? "Pause" : "Play"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              const el = audioRef.current;
+                              if (!el) return;
+                              soundFX.unlock();
+                              setAudioUnlocked(true);
+                              el.currentTime = 0;
+                              el.play().catch(() => {});
+                            }}
+                            title="Replay Audio"
+                          >
+                            <RotateCcw size={15} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="kbc-row-line">
                     <div className="kbc-hex-wrap">
                       <div className="kbc-hex-border">

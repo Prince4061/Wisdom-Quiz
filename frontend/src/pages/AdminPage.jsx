@@ -9,9 +9,12 @@ import {
   Edit3,
   Eye,
   FileSpreadsheet,
+  Image as ImageIcon,
   ListChecks,
   LogOut,
   Monitor,
+  Music,
+  Pause,
   Play,
   Plus,
   QrCode,
@@ -52,7 +55,10 @@ export default function AdminPage() {
     option_d: "",
     answer: "",
     category: "General",
+    image_url: "",
+    audio_url: "",
   });
+  const [uploadingMedia, setUploadingMedia] = useState(false);
 
   // Import preview state
   const [importPreview, setImportPreview] = useState(null);
@@ -203,7 +209,42 @@ export default function AdminPage() {
         option_d: "",
         answer: "",
         category: "General",
+        image_url: "",
+        audio_url: "",
       });
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function handleUploadMedia(e, targetField) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    setUploadingMedia(true);
+    try {
+      const res = await adminApi("/api/admin/upload-media", {
+        method: "POST",
+        body: form,
+      });
+      setQForm((s) => ({ ...s, [targetField]: res.url }));
+      notify(`${res.media_type === "image" ? "Image" : "Audio"} uploaded!`);
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = "";
+    }
+  }
+
+  async function controlTvAudio(audioAction) {
+    try {
+      const res = await adminApi("/api/admin/control/audio", {
+        method: "POST",
+        body: JSON.stringify({ audio_action: audioAction }),
+      });
+      if (res.message) notify(res.message);
     } catch (err) {
       notify(err.message, true);
     }
@@ -449,6 +490,31 @@ export default function AdminPage() {
 
               {q ? (
                 <div style={{ background: "#0b1222", padding: 16, borderRadius: 12, marginBottom: 16, border: "1px solid var(--border-subtle)" }}>
+                  {q.image_url && (
+                    <div style={{ marginBottom: 10 }}>
+                      <img
+                        src={q.image_url}
+                        alt="Question media"
+                        style={{ maxHeight: 140, maxWidth: "100%", borderRadius: 10, objectFit: "contain", background: "#020617" }}
+                      />
+                    </div>
+                  )}
+                  {q.audio_url && (
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 12, padding: "8px 10px", borderRadius: 10, background: "rgba(59,130,246,0.12)", border: "1px solid rgba(59,130,246,0.3)" }}>
+                      <Music size={16} color="#93c5fd" />
+                      <strong style={{ fontSize: "0.86rem" }}>TV Audio Clue:</strong>
+                      <button type="button" className="btn btn-success btn-sm" onClick={() => controlTvAudio("play")}>
+                        <Play size={14} /> Play on TV
+                      </button>
+                      <button type="button" className="btn btn-warning btn-sm" onClick={() => controlTvAudio("pause")}>
+                        <Pause size={14} /> Pause TV
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => controlTvAudio("replay")}>
+                        <RotateCcw size={14} /> Replay
+                      </button>
+                      <audio controls src={q.audio_url} style={{ height: 32, maxWidth: 240 }} />
+                    </div>
+                  )}
                   <div style={{ fontSize: "1.2rem", fontWeight: 700, marginBottom: 10 }}>{q.question}</div>
                   {!q.is_oral && (
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10, fontSize: "0.92rem" }}>
@@ -808,11 +874,67 @@ export default function AdminPage() {
                   onChange={(e) => setQForm((s) => ({ ...s, option_d: e.target.value }))}
                 />
               </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10 }}>
+                <div style={{ padding: 10, borderRadius: 10, background: "#0b1222", border: "1px solid var(--border-subtle)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: "0.84rem", fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+                      <ImageIcon size={15} color="#93c5fd" /> Question Image (Optional)
+                    </span>
+                    <label className="btn btn-ghost btn-sm" style={{ cursor: "pointer" }}>
+                      <Upload size={13} /> {uploadingMedia ? "..." : "Upload Image"}
+                      <input type="file" accept="image/*" hidden onChange={(e) => handleUploadMedia(e, "image_url")} />
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Or paste image URL..."
+                    value={qForm.image_url}
+                    onChange={(e) => setQForm((s) => ({ ...s, image_url: e.target.value }))}
+                  />
+                  {qForm.image_url && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+                      <img src={qForm.image_url} alt="Preview" style={{ height: 54, borderRadius: 8, objectFit: "cover" }} />
+                      <button type="button" className="btn btn-danger btn-sm" onClick={() => setQForm((s) => ({ ...s, image_url: "" }))}>
+                        <X size={13} /> Remove
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ padding: 10, borderRadius: 10, background: "#0b1222", border: "1px solid var(--border-subtle)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: "0.84rem", fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+                      <Music size={15} color="#6ee7b7" /> Audio Clip (Singer / Actor Guess)
+                    </span>
+                    <label className="btn btn-ghost btn-sm" style={{ cursor: "pointer" }}>
+                      <Upload size={13} /> {uploadingMedia ? "..." : "Upload Audio"}
+                      <input type="file" accept="audio/*" hidden onChange={(e) => handleUploadMedia(e, "audio_url")} />
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Or paste MP3/audio URL..."
+                    value={qForm.audio_url}
+                    onChange={(e) => setQForm((s) => ({ ...s, audio_url: e.target.value }))}
+                  />
+                  {qForm.audio_url && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+                      <audio controls src={qForm.audio_url} style={{ height: 34, flex: 1 }} />
+                      <button type="button" className="btn btn-danger btn-sm" onClick={() => setQForm((s) => ({ ...s, audio_url: "" }))}>
+                        <X size={13} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
                 <input
                   type="text"
                   className="input"
-                  placeholder="Correct Answer (e.g. B or full answer for oral)"
+                  placeholder="Correct Answer (e.g. B or singer/actor name)"
                   value={qForm.answer}
                   onChange={(e) => setQForm((s) => ({ ...s, answer: e.target.value }))}
                   required
@@ -820,12 +942,12 @@ export default function AdminPage() {
                 <input
                   type="text"
                   className="input"
-                  placeholder="Category (e.g. GK, Science)"
+                  placeholder="Category (e.g. GK, Bollywood, Music)"
                   value={qForm.category}
                   onChange={(e) => setQForm((s) => ({ ...s, category: e.target.value }))}
                 />
                 <div style={{ display: "flex", gap: 8 }}>
-                  <button type="submit" className="btn btn-primary">
+                  <button type="submit" className="btn btn-primary" disabled={uploadingMedia}>
                     <Plus size={16} /> {editingQ ? "Update" : "Add"}
                   </button>
                   {editingQ && (
@@ -834,7 +956,7 @@ export default function AdminPage() {
                       className="btn btn-ghost"
                       onClick={() => {
                         setEditingQ(null);
-                        setQForm({ question: "", option_a: "", option_b: "", option_c: "", option_d: "", answer: "", category: "General" });
+                        setQForm({ question: "", option_a: "", option_b: "", option_c: "", option_d: "", answer: "", category: "General", image_url: "", audio_url: "" });
                       }}
                     >
                       Cancel
@@ -883,8 +1005,10 @@ export default function AdminPage() {
                       <td>{item.sort_order}</td>
                       <td>
                         <div style={{ fontWeight: 600 }}>{item.question}</div>
-                        <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-                          {item.is_oral ? "Oral question" : `A: ${item.option_a} | B: ${item.option_b} | C: ${item.option_c} | D: ${item.option_d}`}
+                        <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 3 }}>
+                          <span>{item.is_oral ? "Oral question" : `A: ${item.option_a} | B: ${item.option_b} | C: ${item.option_c} | D: ${item.option_d}`}</span>
+                          {item.image_url && <span className="badge badge-blue">Image</span>}
+                          {item.audio_url && <span className="badge badge-green">Audio</span>}
                         </div>
                       </td>
                       <td><strong>{item.answer}</strong></td>
@@ -920,6 +1044,8 @@ export default function AdminPage() {
                                 option_d: item.option_d,
                                 answer: item.answer,
                                 category: item.category,
+                                image_url: item.image_url || "",
+                                audio_url: item.audio_url || "",
                               });
                               window.scrollTo({ top: 0, behavior: "smooth" });
                             }}
