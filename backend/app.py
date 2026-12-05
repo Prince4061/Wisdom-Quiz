@@ -2,11 +2,14 @@
 
 import functools
 import io
+import json
 import os
 import socket
 import threading
 import time
 import uuid
+import zipfile
+from datetime import datetime
 
 import qrcode
 from flask import Flask, jsonify, request, send_file, send_from_directory
@@ -62,7 +65,7 @@ def create_app(db_path: str | None = None, start_timer_thread: bool = True) -> t
     app = Flask(__name__, static_folder=None)
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     app.config["SECRET_KEY"] = os.environ.get("QUIZ_SECRET_KEY", "wisdom-global-school-quiz-2026")
-    app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16MB upload limit
+    app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100MB upload limit for media & zip backups
 
     socketio = SocketIO(
         app,
@@ -502,6 +505,83 @@ def create_app(db_path: str | None = None, start_timer_thread: bool = True) -> t
     @app.get("/api/media/<path:filename>")
     def api_serve_media(filename: str):
         return send_from_directory(UPLOAD_DIR, filename)
+
+    # ---------------- Full Quiz Backup Export & Restore (.zip) ----------------
+
+    @app.get("/api/admin/export-backup")
+    @require_admin
+    def api_admin_export_backup():
+        payload = db.export_backup_payload(resolved_db)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("backup.json", json.dumps(payload, ensure_ascii=False, indent=2))
+            if os.path.isdir(UPLOAD_DIR):
+                for fname in sorted(os.listdir(UPLOAD_DIR)):
+                    if fname.startswith("."):
+                        continue
+                    fpath = os.path.join(UPLOAD_DIR, fname)
+                    if os.path.isfile(fpath):
+                        zf.write(fpath, arcname=f"uploads/{fname}")
+
+        buf.seek(0)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        return send_file(
+            buf,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=f"wisdom-quiz-backup-{stamp}.zip",
+        )
+
+    @app.post("/api/admin/import-backup")
+    @require_admin
+    def api_admin_import_backup():
+        if "file" not in request.files:
+            return jsonify({"ok": False, "error": "No backup zip file uploaded."}), 400
+        f = request.files["file"]
+        if not f.filename or not f.filename.lower().endswith(".zip"):
+            return jsonify({"ok": False, "error": "Please upload a .zip backup file."}), 400
+
+        try:
+            raw_bytes = f.read()
+            with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                names = zf.namelist()
+                if "backup.json" not in names:
+                    return jsonify({"ok": False, "error": "Invalid backup zip: backup.json not found."}), 400
+
+                payload = json.loads(zf.read("backup.json").decode("utf-8"))
+                # Validate structure before touching DB or files
+                if not isinstance(payload, dict) or not isinstance(payload.get("questions"), list) or not isinstance(payload.get("teams"), list):
+                    return jsonify({"ok": False, "error": "Invalid backup.json format."}), 400
+
+                allowed_media_exts = IMAGE_EXTENSIONS | AUDIO_EXTENSIONS
+                media_entries: list[tuple[str, bytes]] = []
+                for name in names:
+                    if not name.startswith("uploads/") or name.endswith("/"):
+                        continue
+                    rel = name[len("uploads/"):]
+                    if "/" in rel or "\\" in rel or ".." in rel or not rel:
+                        continue
+                    _, ext = os.path.splitext(rel)
+                    if ext.lower() not in allowed_media_exts:
+                        continue
+                    media_entries.append((rel, zf.read(name)))
+
+            # Stop any active live question cleanly before restoring
+            engine.return_to_idle()
+
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            for fname, content in media_entries:
+                with open(os.path.join(UPLOAD_DIR, fname), "wb") as out_f:
+                    out_f.write(content)
+
+            summary = db.import_backup_payload(payload, resolved_db)
+            summary["media_files"] = len(media_entries)
+            broadcast_all_roles()
+            return jsonify({"ok": True, "summary": summary, "state": engine.get_state("admin")})
+        except zipfile.BadZipFile:
+            return jsonify({"ok": False, "error": "Corrupted or invalid .zip file."}), 400
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return jsonify({"ok": False, "error": f"Backup restore failed: {exc}"}), 400
 
     # ---------------- SocketIO Real-Time Events ----------------
 

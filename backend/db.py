@@ -661,3 +661,138 @@ def reset_all_scores_and_progress(db_path: str | None = None) -> None:
         conn.execute("DELETE FROM buzzes")
         conn.execute("DELETE FROM score_log")
         conn.execute("UPDATE questions SET status = 'pending'")
+
+
+def export_backup_payload(db_path: str | None = None) -> dict:
+    with get_conn(db_path) as conn:
+        settings_rows = conn.execute("SELECT key, value FROM settings ORDER BY key ASC").fetchall()
+        teams_rows = conn.execute("SELECT * FROM teams ORDER BY sort_order ASC, id ASC").fetchall()
+        q_rows = conn.execute("SELECT * FROM questions ORDER BY sort_order ASC, id ASC").fetchall()
+        buzz_rows = conn.execute("SELECT * FROM buzzes ORDER BY id ASC").fetchall()
+        log_rows = conn.execute("SELECT * FROM score_log ORDER BY id ASC").fetchall()
+
+    return {
+        "version": 1,
+        "exported_at": utc_now_iso(),
+        "settings": {r["key"]: r["value"] for r in settings_rows},
+        "teams": [dict(r) for r in teams_rows],
+        "questions": [dict(r) for r in q_rows],
+        "buzzes": [dict(r) for r in buzz_rows],
+        "score_log": [dict(r) for r in log_rows],
+    }
+
+
+def import_backup_payload(payload: dict, db_path: str | None = None) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid backup payload.")
+    teams = payload.get("teams")
+    questions = payload.get("questions")
+    if not isinstance(teams, list) or not isinstance(questions, list):
+        raise ValueError("Backup file is missing teams or questions data.")
+
+    settings = payload.get("settings") or {}
+    buzzes = payload.get("buzzes") or []
+    score_log = payload.get("score_log") or []
+
+    with get_conn(db_path) as conn:
+        conn.execute("DELETE FROM buzzes")
+        conn.execute("DELETE FROM score_log")
+        conn.execute("DELETE FROM questions")
+        conn.execute("DELETE FROM teams")
+
+        for k, v in settings.items():
+            if k in DEFAULT_SETTINGS:
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (str(k), str(v)),
+                )
+
+        for t in teams:
+            conn.execute(
+                """
+                INSERT INTO teams (id, name, pin, session_token, color, sort_order, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(t["id"]),
+                    str(t["name"]),
+                    str(t["pin"]),
+                    t.get("session_token"),
+                    str(t.get("color", "#2563EB")),
+                    int(t.get("sort_order", 0)),
+                    1 if t.get("is_active", 1) else 0,
+                ),
+            )
+
+        for q in questions:
+            conn.execute(
+                """
+                INSERT INTO questions (
+                    id, question, option_a, option_b, option_c, option_d,
+                    answer, category, image_url, audio_url, sort_order, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(q["id"]),
+                    str(q["question"]),
+                    str(q.get("option_a", "")),
+                    str(q.get("option_b", "")),
+                    str(q.get("option_c", "")),
+                    str(q.get("option_d", "")),
+                    str(q["answer"]),
+                    str(q.get("category", "General") or "General"),
+                    str(q.get("image_url", "")),
+                    str(q.get("audio_url", "")),
+                    int(q.get("sort_order", 0)),
+                    str(q.get("status", "pending") or "pending"),
+                ),
+            )
+
+        valid_q_ids = {int(q["id"]) for q in questions}
+        valid_t_ids = {int(t["id"]) for t in teams}
+
+        for b in buzzes:
+            if int(b["question_id"]) in valid_q_ids and int(b["team_id"]) in valid_t_ids:
+                conn.execute(
+                    """
+                    INSERT INTO buzzes (id, question_id, team_id, round_attempt, buzzed_at, server_ms, outcome)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(b["id"]),
+                        int(b["question_id"]),
+                        int(b["team_id"]),
+                        int(b.get("round_attempt", 1)),
+                        str(b.get("buzzed_at", utc_now_iso())),
+                        int(b.get("server_ms", 0)),
+                        str(b.get("outcome", "locked")),
+                    ),
+                )
+
+        for sl in score_log:
+            if int(sl["team_id"]) in valid_t_ids:
+                qid = sl.get("question_id")
+                if qid is not None and int(qid) not in valid_q_ids:
+                    qid = None
+                conn.execute(
+                    """
+                    INSERT INTO score_log (id, team_id, question_id, delta, reason, note, created_at, reverted)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(sl["id"]),
+                        int(sl["team_id"]),
+                        int(qid) if qid is not None else None,
+                        int(sl["delta"]),
+                        str(sl.get("reason", "manual")),
+                        str(sl.get("note", "")),
+                        str(sl.get("created_at", utc_now_iso())),
+                        1 if sl.get("reverted", 0) else 0,
+                    ),
+                )
+
+    return {
+        "teams": len(teams),
+        "questions": len(questions),
+        "score_log": len(score_log),
+    }

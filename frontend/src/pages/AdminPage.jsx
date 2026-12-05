@@ -75,6 +75,7 @@ export default function AdminPage() {
 
   // Settings draft
   const [settingsDraft, setSettingsDraft] = useState(null);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const socketRef = useRef(null);
   const remaining = useServerTimer(state?.timer, state?.server_time);
@@ -342,6 +343,62 @@ export default function AdminPage() {
       notify("Settings saved.");
     } catch (err) {
       notify(err.message, true);
+    }
+  }
+
+  async function handleExportBackup() {
+    setBackupBusy(true);
+    try {
+      const res = await fetch("/api/admin/export-backup", {
+        headers: { "X-Admin-Token": token },
+      });
+      if (!res.ok) {
+        throw new Error(`Export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const disposition = res.headers.get("content-disposition") || "";
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      a.download = match ? match[1] : "wisdom-quiz-backup.zip";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify("Full quiz backup (.zip) downloaded!");
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleImportBackup(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!window.confirm("Restore backup? This will replace current questions, teams, settings, and restore all saved images/audio.")) {
+      e.target.value = "";
+      return;
+    }
+    setBackupBusy(true);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const res = await adminApi("/api/admin/import-backup", {
+        method: "POST",
+        body: form,
+      });
+      setState(res.state);
+      setSettingsDraft({ ...res.state.settings, admin_pin: "" });
+      setTeamCountInput(res.state.teams?.length || 4);
+      const s = res.summary || {};
+      notify(`Backup restored! ${s.questions ?? 0} questions, ${s.media_files ?? 0} media files, ${s.teams ?? 0} teams.`);
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      setBackupBusy(false);
+      e.target.value = "";
     }
   }
 
@@ -757,6 +814,13 @@ export default function AdminPage() {
                 <label className="btn btn-primary btn-sm" style={{ cursor: "pointer" }}>
                   <Upload size={15} /> Upload &amp; Preview
                   <input type="file" accept=".csv,.xlsx" hidden onChange={handleFileSelect} />
+                </label>
+                <button type="button" className="btn btn-success btn-sm" disabled={backupBusy} onClick={handleExportBackup}>
+                  <Download size={15} /> Export Backup (.zip)
+                </button>
+                <label className="btn btn-warning btn-sm" style={{ cursor: "pointer" }}>
+                  <Upload size={15} /> Restore Backup (.zip)
+                  <input type="file" accept=".zip" hidden disabled={backupBusy} onChange={handleImportBackup} />
                 </label>
               </div>
             </div>
@@ -1281,8 +1345,27 @@ export default function AdminPage() {
 
       {/* ---------------- TAB 4: SETTINGS & SCORE LOG ---------------- */}
       {tab === "settings" && settingsDraft && (
-        <div className="admin-live-grid">
-          <div className="card">
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="card" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 14, borderColor: "rgba(59,130,246,0.45)" }}>
+            <div>
+              <h3>Full Quiz Backup &amp; Restore (.zip — For Render Restarts)</h3>
+              <p style={{ fontSize: "0.88rem", color: "var(--text-muted)", marginTop: 4 }}>
+                Exports database (questions, teams, scores, settings) + all uploaded images &amp; audio clips into one <code>.zip</code> file. Import it after a Render restart to restore everything identically.
+              </p>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+              <button type="button" className="btn btn-success" disabled={backupBusy} onClick={handleExportBackup}>
+                <Download size={16} /> {backupBusy ? "Working..." : "Export Full Backup (.zip)"}
+              </button>
+              <label className="btn btn-primary" style={{ cursor: "pointer" }}>
+                <Upload size={16} /> Restore Backup (.zip)
+                <input type="file" accept=".zip" hidden disabled={backupBusy} onChange={handleImportBackup} />
+              </label>
+            </div>
+          </div>
+
+          <div className="admin-live-grid">
+            <div className="card">
             <h3 style={{ marginBottom: 14 }}>Quiz Rules &amp; Scoring Settings</h3>
             <form onSubmit={handleSaveSettings} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div>
@@ -1421,6 +1504,7 @@ export default function AdminPage() {
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         </div>
       )}

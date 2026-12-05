@@ -337,3 +337,103 @@ def test_image_and_audio_question_upload_and_tv_control(tmp_path):
             if os.path.exists(fpath):
                 os.remove(fpath)
 
+
+def test_full_backup_export_and_restore_zip(tmp_path):
+    import zipfile
+    from app import UPLOAD_DIR
+
+    db_file = str(tmp_path / "backup_quiz.db")
+    app, socketio, engine = create_app(db_path=db_file, start_timer_thread=False)
+    http_client = app.test_client()
+    admin_tok = admin_login(http_client)
+    hdrs = {"X-Admin-Token": admin_tok}
+
+    restored_files = []
+    try:
+        img_bytes = b"\x89PNG\r\n\x1a\nexactimagebytes"
+        aud_bytes = b"ID3exactaudiobytes"
+
+        img_url = http_client.post(
+            "/api/admin/upload-media",
+            headers=hdrs,
+            data={"file": (io.BytesIO(img_bytes), "actor.png")},
+            content_type="multipart/form-data",
+        ).get_json()["url"]
+        aud_url = http_client.post(
+            "/api/admin/upload-media",
+            headers=hdrs,
+            data={"file": (io.BytesIO(aud_bytes), "song.mp3")},
+            content_type="multipart/form-data",
+        ).get_json()["url"]
+
+        img_path = os.path.join(UPLOAD_DIR, os.path.basename(img_url))
+        aud_path = os.path.join(UPLOAD_DIR, os.path.basename(aud_url))
+        restored_files.extend([img_path, aud_path])
+
+        # Add custom question + adjust team name & score
+        q_res = http_client.post(
+            "/api/admin/questions",
+            headers=hdrs,
+            json={
+                "question": "Identify the singer & photo",
+                "answer": "Sonu Nigam",
+                "category": "Music",
+                "image_url": img_url,
+                "audio_url": aud_url,
+            },
+        )
+        assert q_res.status_code == 200
+        team_id = q_res.get_json()["state"]["teams"][0]["id"]
+        http_client.put(f"/api/admin/teams/{team_id}", headers=hdrs, json={"name": "Eagles"})
+        http_client.post(
+            "/api/admin/control/manual_score",
+            headers=hdrs,
+            json={"team_id": team_id, "delta": 25, "note": "Bonus"},
+        )
+
+        # Export full zip backup
+        exp_res = http_client.get("/api/admin/export-backup", headers=hdrs)
+        assert exp_res.status_code == 200
+        zip_bytes = exp_res.data
+
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            names = zf.namelist()
+            assert "backup.json" in names
+            assert f"uploads/{os.path.basename(img_url)}" in names
+            assert f"uploads/{os.path.basename(aud_url)}" in names
+
+        # Simulate Render restart wipe: clear questions, reset scores, delete uploaded media
+        http_client.post("/api/admin/questions/clear", headers=hdrs)
+        http_client.post("/api/admin/control/reset_quiz", headers=hdrs)
+        http_client.put(f"/api/admin/teams/{team_id}", headers=hdrs, json={"name": "Wiped Team"})
+        os.remove(img_path)
+        os.remove(aud_path)
+        assert http_client.get(img_url).status_code == 404
+
+        # Restore from zip backup
+        imp_res = http_client.post(
+            "/api/admin/import-backup",
+            headers=hdrs,
+            data={"file": (io.BytesIO(zip_bytes), "wisdom-quiz-backup.zip")},
+            content_type="multipart/form-data",
+        )
+        assert imp_res.status_code == 200
+        restored_state = imp_res.get_json()["state"]
+
+        matched_q = [q for q in restored_state["questions"] if q["question"] == "Identify the singer & photo"]
+        assert len(matched_q) == 1
+        assert matched_q[0]["image_url"] == img_url
+        assert matched_q[0]["audio_url"] == aud_url
+
+        restored_team = [t for t in restored_state["teams"] if t["id"] == team_id][0]
+        assert restored_team["name"] == "Eagles"
+        assert restored_team["score"] == 25
+
+        # Media endpoints serve exact original bytes again
+        assert http_client.get(img_url).data == img_bytes
+        assert http_client.get(aud_url).data == aud_bytes
+    finally:
+        for fpath in restored_files:
+            if os.path.exists(fpath):
+                os.remove(fpath)
+
